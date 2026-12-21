@@ -1,4 +1,4 @@
-<img width="1919" height="885" alt="image" src="https://github.com/user-attachments/assets/322d9d6f-6cd4-4a3a-824b-826c453733e8" /><div align="center">
+<div align="center">
 
 # 🎯 SmoothESP v1.0
 
