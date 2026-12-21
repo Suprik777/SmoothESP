@@ -1,6 +1,6 @@
-[English](README.md) | [Русский](README.ru.md)
-
 <div align="center">
+
+[English](README.md) | [Русский](README.ru.md)
 
 # 🎯 SmoothESP v1.0
 
