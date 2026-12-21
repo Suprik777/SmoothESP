@@ -3,7 +3,6 @@
 
 # 🎯 SmoothESP v1.0
 
-[English](README.md) | [Русский](README.ru.md)
 
 **Next-Generation Server-Side Through-Wall BOX ESP for Counter-Strike 1.6**
 
@@ -12,6 +11,8 @@
 *No choppy 10 Hz beams. No manual client-side install. Client-side interpolation between server snapshots.*
 
 [GitHub](https://github.com/Suprik777/SmoothESP) • [Releases](https://github.com/Suprik777/SmoothESP/releases) • [YouTube Demo](https://youtu.be/-F78N9czM-k)
+
+[English](README.md) | [Русский](README.ru.md)
 
 </div>
 
