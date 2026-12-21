@@ -16,7 +16,11 @@
 
 ## 🎥 Gameplay & Spectator Demo
 
-https://github.com/user-attachments/assets/86dca976-50af-45e1-a960-a7b607367fd6
+
+
+https://github.com/user-attachments/assets/64797a6f-c2a9-49a9-8c6a-ab883964c932
+
+
 
 **▶️ [Watch on YouTube](https://youtu.be/-F78N9czM-k)**
 
