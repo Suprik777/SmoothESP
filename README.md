@@ -1,5 +1,7 @@
 <div align="center">
 
+[English](README.md) | [Русский](README.ru.md)
+
 # 🎯 SmoothESP v1.0
 
 **Next-Generation Server-Side Through-Wall BOX ESP for Counter-Strike 1.6**
