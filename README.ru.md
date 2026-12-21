@@ -1,6 +1,4 @@
-<div align="center">
-
-[English](README.md) | [Русский](README.ru.md)
+<img width="1919" height="885" alt="image" src="https://github.com/user-attachments/assets/322d9d6f-6cd4-4a3a-824b-826c453733e8" /><div align="center">
 
 # 🎯 SmoothESP v1.0
 
@@ -11,6 +9,8 @@
 *Никаких дерганых лучей на 10 Гц. Без ручной установки на клиент. Клиентская интерполяция между снимками сервера.*
 
 [GitHub](https://github.com/Suprik777/SmoothESP) • [Релизы](https://github.com/Suprik777/SmoothESP/releases) • [Демо на YouTube](https://youtu.be/-F78N9czM-k)
+
+[English](README.md) | [Русский](README.ru.md)
 
 </div>
 
