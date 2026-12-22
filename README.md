@@ -1,6 +1,4 @@
-Вот актуальная английская версия лендинга под **v1.1**:
 
-```markdown
 <div align="center">
 
 # 🎯 SmoothESP v1.1
