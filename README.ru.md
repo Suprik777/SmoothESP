@@ -18,7 +18,11 @@
 
 ## 🎥 Демонстрация геймплея и наблюдения
 
-https://github.com/user-attachments/assets/64797a6f-c2a9-49a9-8c6a-ab883964c932
+
+
+https://github.com/user-attachments/assets/774138bc-f82d-42c7-bf28-b5622c01704d
+
+
 
 **▶️ [Смотреть на YouTube](https://youtu.be/-F78N9czM-k)**
 
