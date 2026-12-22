@@ -111,4 +111,3 @@ amx_wh_update_rate "200.0"     // ESP update frequency in Hz; default 200 Hz = 2
 **Created by vAKTOR**
 
 </div>
-```
