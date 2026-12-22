@@ -1,5 +1,5 @@
 /*
-    SmoothESP 1.0 by vAKTOR
+    SmoothESP 1.1 by vAKTOR
     Server-side through-wall BOX ESP for CS 1.6 (ReHLDS / ReGameDLL, AMXX 1.9+).
 
     Commands (client console or chat):
@@ -25,7 +25,17 @@
       amx_wh_fov_dot              -1.0  FOV culling cosine; -1 = off
       amx_wh_auto_spec            1     1 = auto-enable for admins when dead/spectator
       amx_wh_spec_reload_toggle   1     1 = R toggles ESP while dead/spectating
+      amx_wh_update_rate          200.0 ESP update frequency in Hz (20..500)
 
+    Installation:
+      1. Copy addons/ and sprites/ into the cstrike folder.
+      2. Add "smooth_esp.amxx" to addons/amxmodx/configs/plugins.ini.
+      3. The plugin creates and executes
+         addons/amxmodx/configs/plugins/smooth_esp.cfg automatically.
+      4. Edit settings there; remove duplicate amx_wh_* lines from
+         amxx.cfg / server.cfg so they cannot override the plugin config.
+
+    Sprites: sprites/wh_box10.spr, sprites/wh_box10_c.spr.
 */
 
 #include <amxmodx>
@@ -34,7 +44,7 @@
 #include <hlsdk_const>
 
 #define PLUGIN      "SmoothESP"
-#define VERSION     "1.0"
+#define VERSION     "1.1"
 #define AUTHOR      "vAKTOR"
 #define CONFIG_PATH "addons/amxmodx/configs/plugins/smooth_esp.cfg"
 
@@ -74,6 +84,11 @@
 #define WH_EMA_MIN_DIST         75.0
 #define WH_EMA_MIN_ALPHA        0.45
 #define WH_EMA_RESET_JUMP      128.0
+#define WH_EMA_REF_RATE        100.0
+
+#define WH_UPDATE_RATE_MIN      20.0
+#define WH_UPDATE_RATE_MAX     500.0
+#define WH_UPDATE_RATE_DEF     200.0
 
 #define WH_CHASE_BACK           80.0
 #define WH_CHASE_BACK_MARGIN     4.0
@@ -99,7 +114,7 @@ new bool:g_bEspShown[MAX_PLAYERS + 1][MAX_PLAYERS + 1]
 new g_iEspOwner[ESP_MAX_ENT]
 new g_iEspMarkers = 0
 
-new Float:g_fClientInterp[MAX_PLAYERS + 1]
+new Float:g_fClientInterpVal[MAX_PLAYERS + 1]
 new g_iInterpAnswered[MAX_PLAYERS + 1]
 new g_iInterpCalls[MAX_PLAYERS + 1]
 new Float:g_fNextInterpQuery[MAX_PLAYERS + 1]
@@ -122,7 +137,29 @@ new bool:g_bWallMoveHide[MAX_PLAYERS + 1][MAX_PLAYERS + 1]
 new pEnabled, pAdminOnly, pAdminFlag, pOnlyEnemies, pOnlyHidden, pBrightness
 new pThickness, pMaxBorder, pWallMargin
 new pCamLead, pClientInterp, pLeadExtra, pMaxUsers, pSpecOnly
-new pFovDot, pAutoSpec, pSpecReloadToggle
+new pFovDot, pAutoSpec, pSpecReloadToggle, pUpdateRate
+
+// Cached and clamped cvar values (updated on init and via hook_cvar_change).
+new bool:g_bEnabled
+new bool:g_bAdminOnly
+new g_iAdminFlags
+new bool:g_bOnlyEnemies
+new bool:g_bOnlyHidden
+new g_iBrightness
+new Float:g_fThickness
+new g_iMaxBorder
+new Float:g_fWallMargin
+new bool:g_bCamLead
+new Float:g_fClientInterp
+new Float:g_fLeadExtra
+new g_iMaxUsers
+new bool:g_bSpecOnly
+new Float:g_fFovDot
+new bool:g_bAutoSpec
+new bool:g_bSpecReloadToggle
+new Float:g_fUpdateRate = WH_UPDATE_RATE_DEF
+new Float:g_fNextUpdate = 0.0
+new g_szAdminFlag[32]
 
 new g_bAdminFlagWarned = 0
 
@@ -171,15 +208,44 @@ public plugin_init()
 		.description = "1 = auto-enable BOX for eligible admins when they die or join spectators, 0 = off.")
 	pSpecReloadToggle = create_cvar("amx_wh_spec_reload_toggle", "1",
 		.description = "1 = R (IN_RELOAD) toggles BOX ON/OFF while dead or spectating, 0 = off.")
+	pUpdateRate = create_cvar("amx_wh_update_rate", "200.0",
+		.description = "ESP position update frequency in Hz; default 200 Hz is twice cl_updaterate 100 and avoids skipped network snapshots.",
+		.has_min = true, .min_val = WH_UPDATE_RATE_MIN,
+		.has_max = true, .max_val = WH_UPDATE_RATE_MAX)
+
+	hook_cvar_change(pEnabled, "OnCvarChanged")
+	hook_cvar_change(pAdminOnly, "OnCvarChanged")
+	hook_cvar_change(pAdminFlag, "OnCvarChanged")
+	hook_cvar_change(pOnlyEnemies, "OnCvarChanged")
+	hook_cvar_change(pOnlyHidden, "OnCvarChanged")
+	hook_cvar_change(pBrightness, "OnCvarChanged")
+	hook_cvar_change(pThickness, "OnCvarChanged")
+	hook_cvar_change(pMaxBorder, "OnCvarChanged")
+	hook_cvar_change(pWallMargin, "OnCvarChanged")
+	hook_cvar_change(pCamLead, "OnCvarChanged")
+	hook_cvar_change(pClientInterp, "OnCvarChanged")
+	hook_cvar_change(pLeadExtra, "OnCvarChanged")
+	hook_cvar_change(pMaxUsers, "OnCvarChanged")
+	hook_cvar_change(pSpecOnly, "OnCvarChanged")
+	hook_cvar_change(pFovDot, "OnCvarChanged")
+	hook_cvar_change(pAutoSpec, "OnCvarChanged")
+	hook_cvar_change(pSpecReloadToggle, "OnCvarChanged")
+	hook_cvar_change(pUpdateRate, "OnCvarChanged")
 
 	register_forward(FM_AddToFullPack, "fw_AddToFullPack")
 	register_forward(FM_StartFrame, "fw_StartFrame")
 	register_forward(FM_CmdStart, "fw_CmdStart")
+
+	// Initialise cache before configs run, in case cvars are queried early.
+	refreshCvarCache()
 }
 
 public plugin_cfg()
 {
 	AutoExecConfig(true, "smooth_esp")
+	// Re-sync cache after the config file has set the cvars.
+	refreshCvarCache()
+	g_fNextUpdate = 0.0
 }
 
 public plugin_precache()
@@ -216,6 +282,7 @@ public client_putinserver(id)
 	g_fNextWhInfo[id] = 0.0
 	g_fNextReloadCmd[id] = 0.0
 	g_fNextLog[id] = 0.0
+	g_fNextUpdate = 0.0
 	resetViewerEma(id)
 	resetInterpState(id)
 }
@@ -265,17 +332,116 @@ stock handleClientLeave(id)
 	}
 }
 
-stock getAdminFlagMask()
+stock cacheAdminFlagString(const flagStr[])
 {
-	new flagStr[32]
-	get_pcvar_string(pAdminFlag, flagStr, charsmax(flagStr))
-	new mask = read_flags(flagStr)
-	if (!mask && !g_bAdminFlagWarned)
+	copy(g_szAdminFlag, charsmax(g_szAdminFlag), flagStr)
+	g_iAdminFlags = read_flags(g_szAdminFlag)
+	if (!g_iAdminFlags && !g_bAdminFlagWarned)
 	{
 		g_bAdminFlagWarned = 1
 		log_amx("[SmoothESP] v%s: amx_wh_admin_flag is empty or invalid; admin access denied.", VERSION)
 	}
-	return mask
+}
+
+stock Float:clampCvarFloat(Float:value, Float:minVal, Float:maxVal)
+{
+	if (!(value >= minVal))
+		return minVal
+	if (value > maxVal)
+		return maxVal
+	return value
+}
+
+stock clampCvarInt(value, minVal, maxVal)
+{
+	if (value < minVal)
+		return minVal
+	if (value > maxVal)
+		return maxVal
+	return value
+}
+
+stock refreshCvarCache()
+{
+	new flagStr[32]
+	get_pcvar_string(pAdminFlag, flagStr, charsmax(flagStr))
+	cacheAdminFlagString(flagStr)
+
+	g_bEnabled = (get_pcvar_num(pEnabled) != 0)
+	g_bAdminOnly = (get_pcvar_num(pAdminOnly) != 0)
+	g_bOnlyEnemies = (get_pcvar_num(pOnlyEnemies) != 0)
+	g_bOnlyHidden = (get_pcvar_num(pOnlyHidden) != 0)
+	g_iBrightness = clampCvarInt(get_pcvar_num(pBrightness), 1, 255)
+	g_fThickness = clampCvarFloat(get_pcvar_float(pThickness), 1.0, 1000.0)
+	g_iMaxBorder = clampCvarInt(get_pcvar_num(pMaxBorder), WH_BORDER_MIN, WH_BORDER_MAX)
+	g_fWallMargin = clampCvarFloat(get_pcvar_float(pWallMargin), 0.0, 64.0)
+	g_bCamLead = (get_pcvar_num(pCamLead) != 0)
+	g_fClientInterp = clampCvarFloat(get_pcvar_float(pClientInterp), 0.0, WH_LEAD_MAX)
+	g_fLeadExtra = clampCvarFloat(get_pcvar_float(pLeadExtra), 0.0, WH_LEAD_MAX)
+	g_iMaxUsers = clampCvarInt(get_pcvar_num(pMaxUsers), 1, MAX_PLAYERS)
+	g_bSpecOnly = (get_pcvar_num(pSpecOnly) != 0)
+	g_fFovDot = clampCvarFloat(get_pcvar_float(pFovDot), -1.0, 1.0)
+	g_bAutoSpec = (get_pcvar_num(pAutoSpec) != 0)
+	g_bSpecReloadToggle = (get_pcvar_num(pSpecReloadToggle) != 0)
+	g_fUpdateRate = clampCvarFloat(get_pcvar_float(pUpdateRate), WH_UPDATE_RATE_MIN, WH_UPDATE_RATE_MAX)
+}
+
+public OnCvarChanged(pcvar, const old_value[], const new_value[])
+{
+	if (pcvar == pEnabled)
+	{
+		g_bEnabled = (str_to_num(new_value) != 0)
+		if (!g_bEnabled)
+			disableAllViewers()
+	}
+	else if (pcvar == pAdminOnly)
+		g_bAdminOnly = (str_to_num(new_value) != 0)
+	else if (pcvar == pAdminFlag)
+		cacheAdminFlagString(new_value)
+	else if (pcvar == pOnlyEnemies)
+		g_bOnlyEnemies = (str_to_num(new_value) != 0)
+	else if (pcvar == pOnlyHidden)
+		g_bOnlyHidden = (str_to_num(new_value) != 0)
+	else if (pcvar == pBrightness)
+		g_iBrightness = clampCvarInt(str_to_num(new_value), 1, 255)
+	else if (pcvar == pThickness)
+		g_fThickness = clampCvarFloat(str_to_float(new_value), 1.0, 1000.0)
+	else if (pcvar == pMaxBorder)
+		g_iMaxBorder = clampCvarInt(str_to_num(new_value), WH_BORDER_MIN, WH_BORDER_MAX)
+	else if (pcvar == pWallMargin)
+		g_fWallMargin = clampCvarFloat(str_to_float(new_value), 0.0, 64.0)
+	else if (pcvar == pCamLead)
+		g_bCamLead = (str_to_num(new_value) != 0)
+	else if (pcvar == pClientInterp)
+		g_fClientInterp = clampCvarFloat(str_to_float(new_value), 0.0, WH_LEAD_MAX)
+	else if (pcvar == pLeadExtra)
+		g_fLeadExtra = clampCvarFloat(str_to_float(new_value), 0.0, WH_LEAD_MAX)
+	else if (pcvar == pMaxUsers)
+		g_iMaxUsers = clampCvarInt(str_to_num(new_value), 1, MAX_PLAYERS)
+	else if (pcvar == pSpecOnly)
+		g_bSpecOnly = (str_to_num(new_value) != 0)
+	else if (pcvar == pFovDot)
+		g_fFovDot = clampCvarFloat(str_to_float(new_value), -1.0, 1.0)
+	else if (pcvar == pAutoSpec)
+		g_bAutoSpec = (str_to_num(new_value) != 0)
+	else if (pcvar == pSpecReloadToggle)
+		g_bSpecReloadToggle = (str_to_num(new_value) != 0)
+	else if (pcvar == pUpdateRate)
+		g_fUpdateRate = clampCvarFloat(str_to_float(new_value), WH_UPDATE_RATE_MIN, WH_UPDATE_RATE_MAX)
+}
+
+stock disableAllViewers()
+{
+	for (new v = 1; v <= MAX_PLAYERS; v++)
+	{
+		if (g_iMode[v])
+		{
+			g_iMode[v] = MODE_NONE
+			g_bAutoOn[v] = false
+			removeViewerEntities(v)
+			resetInterpState(v)
+		}
+	}
 }
 
 stock bool:canUseWh(id, bool:notify = true)
@@ -283,17 +449,16 @@ stock bool:canUseWh(id, bool:notify = true)
 	if (!(1 <= id <= MAX_PLAYERS) || !is_user_connected(id) || is_user_bot(id))
 		return false
 
-	if (!get_pcvar_num(pEnabled))
+	if (!g_bEnabled)
 	{
 		if (notify)
 			client_print(id, print_chat, "[SmoothESP] Disabled by server.")
 		return false
 	}
 
-	if (get_pcvar_num(pAdminOnly))
+	if (g_bAdminOnly)
 	{
-		new adminFlags = getAdminFlagMask()
-		if (!adminFlags || !(get_user_flags(id) & adminFlags))
+		if (!g_iAdminFlags || !(get_user_flags(id) & g_iAdminFlags))
 		{
 			if (notify)
 				client_print(id, print_chat, "[SmoothESP] Admins only.")
@@ -301,7 +466,7 @@ stock bool:canUseWh(id, bool:notify = true)
 		}
 	}
 
-	if (get_pcvar_num(pSpecOnly) && is_user_alive(id))
+	if (g_bSpecOnly && is_user_alive(id))
 	{
 		if (notify)
 			client_print(id, print_chat, "[SmoothESP] Spectators only.")
@@ -313,12 +478,7 @@ stock bool:canUseWh(id, bool:notify = true)
 
 stock bool:hasEspSlot(id, bool:notify)
 {
-	new maxUsers = get_pcvar_num(pMaxUsers)
-	if (maxUsers < 1)
-		maxUsers = 1
-	if (maxUsers > MAX_PLAYERS)
-		maxUsers = MAX_PLAYERS
-
+	new maxUsers = g_iMaxUsers
 	new active = 0
 	for (new i = 1; i <= MAX_PLAYERS; i++)
 	{
@@ -337,7 +497,7 @@ stock bool:hasEspSlot(id, bool:notify)
 
 stock resetInterpState(v)
 {
-	g_fClientInterp[v] = 0.0
+	g_fClientInterpVal[v] = 0.0
 	g_iInterpAnswered[v] = 0
 	g_iInterpCalls[v] = 0
 	g_fNextInterpQuery[v] = 0.0
@@ -355,25 +515,26 @@ stock Float:clampLead(Float:val)
 stock Float:getClientInterp(v)
 {
 	if (g_iInterpAnswered[v])
-		return g_fClientInterp[v]
-	return clampLead(get_pcvar_float(pClientInterp))
+		return g_fClientInterpVal[v]
+	return g_fClientInterp
 }
 
 stock Float:calcViewerLead(v)
 {
-	if (!get_pcvar_num(pCamLead))
+	if (!g_bCamLead)
 		return 0.0
 
 	new Float:lead = getClientInterp(v)
-	new Float:extra = get_pcvar_float(pLeadExtra)
-	if (extra > 0.0)
-		lead += extra
+	if (g_fLeadExtra > 0.0)
+		lead += g_fLeadExtra
 
 	new ping, loss
 	get_user_ping(v, ping, loss)
 	if (ping > 0)
 		lead += float(ping) * 0.0005
 
+	// Lead is in seconds (ex_interp + ping/2 + extra) and applied to current
+	// velocity, so it does not depend on the update throttle or skipped frames.
 	return clampLead(lead)
 }
 
@@ -502,7 +663,7 @@ public WhCvarQueryResult(id, const cvar[], const value[], const params[])
 		return
 	}
 
-	g_fClientInterp[id] = val
+	g_fClientInterpVal[id] = val
 	if (!g_iInterpAnswered[id])
 	{
 		g_iInterpAnswered[id] = 1
@@ -553,7 +714,7 @@ public cmdWh(id)
 		resetInterpState(id)
 		client_print(id, print_chat, "[SmoothESP] BOX mode: ON")
 		if (shouldLog(id))
-			log_amx("[SmoothESP] v%s: %n (%d) BOX ON (thickness %.2f, max_border %d)", VERSION, id, id, get_pcvar_float(pThickness), get_pcvar_num(pMaxBorder))
+			log_amx("[SmoothESP] v%s: %n (%d) BOX ON (thickness %.2f, max_border %d)", VERSION, id, id, g_fThickness, g_iMaxBorder)
 	}
 
 	return PLUGIN_HANDLED
@@ -574,31 +735,30 @@ public cmdWhInfo(id)
 		return PLUGIN_HANDLED
 	g_fNextWhInfo[id] = now + WH_INFO_COOLDOWN
 
-	new adminFlagBuf[32]
-	get_pcvar_string(pAdminFlag, adminFlagBuf, charsmax(adminFlagBuf))
 	client_print(id, print_console, "[SmoothESP] %s v%s by %s mode=%s enabled=%d admin_only=%d admin_flag=%s spec_only=%d only_enemies=%d only_hidden=%d brightness=%d thickness=%.2f max_border=%d",
 		PLUGIN, VERSION, AUTHOR,
 		g_iMode[id] == MODE_BOX ? "BOX" : "OFF",
-		get_pcvar_num(pEnabled),
-		get_pcvar_num(pAdminOnly),
-		adminFlagBuf,
-		get_pcvar_num(pSpecOnly),
-		get_pcvar_num(pOnlyEnemies),
-		get_pcvar_num(pOnlyHidden),
-		get_pcvar_num(pBrightness),
-		get_pcvar_float(pThickness),
-		get_pcvar_num(pMaxBorder))
-	client_print(id, print_console, "[SmoothESP] config=%s wall_margin=%.1f camera_lead=%d client_interp=%.3f lead_extra=%.3f max_users=%d markers=%d fov_dot=%.2f auto_spec=%d reload_toggle=%d",
+		g_bEnabled ? 1 : 0,
+		g_bAdminOnly ? 1 : 0,
+		g_szAdminFlag,
+		g_bSpecOnly ? 1 : 0,
+		g_bOnlyEnemies ? 1 : 0,
+		g_bOnlyHidden ? 1 : 0,
+		g_iBrightness,
+		g_fThickness,
+		g_iMaxBorder)
+	client_print(id, print_console, "[SmoothESP] config=%s wall_margin=%.1f camera_lead=%d client_interp=%.3f lead_extra=%.3f max_users=%d markers=%d fov_dot=%.2f auto_spec=%d reload_toggle=%d update_rate=%.1f",
 		CONFIG_PATH,
-		get_pcvar_float(pWallMargin),
-		get_pcvar_num(pCamLead),
+		g_fWallMargin,
+		g_bCamLead ? 1 : 0,
 		getClientInterp(id),
-		get_pcvar_float(pLeadExtra),
-		get_pcvar_num(pMaxUsers),
+		g_fLeadExtra,
+		g_iMaxUsers,
 		g_iEspMarkers,
-		get_pcvar_float(pFovDot),
-		get_pcvar_num(pAutoSpec),
-		get_pcvar_num(pSpecReloadToggle))
+		g_fFovDot,
+		g_bAutoSpec ? 1 : 0,
+		g_bSpecReloadToggle ? 1 : 0,
+		g_fUpdateRate)
 
 	new Float:cam[3]
 	new obsMode, camEnt
@@ -748,7 +908,7 @@ public fw_CmdStart(id, uc_handle, seed)
 		if (now >= g_fNextReloadCmd[id])
 		{
 			g_fNextReloadCmd[id] = now + WH_RELOAD_COOLDOWN
-			if (!is_user_alive(id) && get_pcvar_num(pSpecReloadToggle))
+			if (!is_user_alive(id) && g_bSpecReloadToggle)
 				cycleSpecMode(id)
 		}
 	}
@@ -792,25 +952,18 @@ stock cycleSpecMode(id)
 
 public fw_StartFrame()
 {
-	if (!get_pcvar_num(pEnabled))
-	{
-		for (new v = 1; v <= MAX_PLAYERS; v++)
-		{
-			if (g_iMode[v])
-			{
-				g_iMode[v] = MODE_NONE
-				g_bAutoOn[v] = false
-				removeViewerEntities(v)
-				resetInterpState(v)
-			}
-		}
+	if (!g_bEnabled)
 		return FMRES_IGNORED
-	}
 
-	new adminOnly = get_pcvar_num(pAdminOnly)
-	new adminFlags = getAdminFlagMask()
-	new specOnly = get_pcvar_num(pSpecOnly)
-	new autoSpec = get_pcvar_num(pAutoSpec)
+	new Float:now = get_gametime()
+	if (now < g_fNextUpdate)
+		return FMRES_IGNORED
+	g_fNextUpdate = now + (1.0 / g_fUpdateRate)
+
+	new adminOnly = g_bAdminOnly ? 1 : 0
+	new adminFlags = g_iAdminFlags
+	new specOnly = g_bSpecOnly ? 1 : 0
+	new autoSpec = g_bAutoSpec ? 1 : 0
 
 	for (new v = 1; v <= MAX_PLAYERS; v++)
 	{
@@ -886,13 +1039,9 @@ stock updateViewer(v)
 	if (!(1 <= v <= MAX_PLAYERS))
 		return
 
-	new onlyEnemies = get_pcvar_num(pOnlyEnemies)
-	new onlyHidden  = get_pcvar_num(pOnlyHidden)
-	new brightness  = get_pcvar_num(pBrightness)
-	if (brightness < 1)
-		brightness = 1
-	if (brightness > 255)
-		brightness = 255
+	new onlyEnemies = g_bOnlyEnemies ? 1 : 0
+	new onlyHidden  = g_bOnlyHidden ? 1 : 0
+	new brightness  = g_iBrightness
 
 	new CsTeams:vTeam = cs_get_user_team(v)
 	new deadViewer = !is_user_alive(v)
@@ -932,9 +1081,7 @@ stock updateViewer(v)
 		}
 	}
 
-	new Float:fovDot = get_pcvar_float(pFovDot)
-	if (fovDot > 1.0)
-		fovDot = 1.0
+	new Float:fovDot = g_fFovDot
 	new bool:useFov = (!deadViewer && fovDot >= 0.0)
 	new Float:fwd[3]
 	if (useFov)
@@ -1084,13 +1231,7 @@ stock Float:calcPlaceDist(const Float:eye[3], const Float:anchor[3], const Float
 	new Float:hitDist = f * dist
 	hitDistOut = hitDist
 
-	new Float:margin = get_pcvar_float(pWallMargin)
-	if (!(margin >= 0.0))
-		margin = 0.0
-	if (margin > 64.0)
-		margin = 64.0
-
-	new Float:pd = hitDist - margin
+	new Float:pd = hitDist - g_fWallMargin
 	new Float:minPd = dist * WH_MIN_PLACE_RATIO
 	new Float:nearFloor = WH_NEAR_CLIP + 0.6
 	if (pd < nearFloor)
@@ -1158,8 +1299,29 @@ stock Float:markerEmaAlpha(Float:placeDist, Float:dist)
 		return 1.0
 	if (placeDist <= WH_EMA_MIN_DIST)
 		return 1.0
-	return WH_EMA_MIN_ALPHA + (placeDist - WH_EMA_MIN_DIST)
+	new Float:baseAlpha = WH_EMA_MIN_ALPHA + (placeDist - WH_EMA_MIN_DIST)
 		* (1.0 - WH_EMA_MIN_ALPHA) / (WH_EMA_FULL_DIST - WH_EMA_MIN_DIST)
+	return emaAlphaForRate(baseAlpha)
+}
+
+// Convert the base EMA alpha (tuned at 100 Hz) to an equivalent per-update
+// alpha for the current update rate so smoothing stays time-consistent.
+stock Float:emaAlphaForRate(Float:baseAlpha)
+{
+	if (baseAlpha >= 0.9999)
+		return 1.0
+	if (baseAlpha <= 0.0001)
+		return baseAlpha
+	if (floatabs(g_fUpdateRate - WH_EMA_REF_RATE) < 0.001)
+		return baseAlpha
+
+	new Float:k = WH_EMA_REF_RATE / g_fUpdateRate
+	new Float:a = 1.0 - floatpower(1.0 - baseAlpha, k)
+	if (a > 1.0)
+		a = 1.0
+	if (a < 0.0001)
+		a = 0.0001
+	return a
 }
 
 stock filterMarkerPos(v, t, const Float:raw[3], Float:alpha, Float:out[3])
@@ -1287,17 +1449,8 @@ stock applyMarker(v, t, const Float:pos[3], Float:dist, Float:scaleRatio, duck, 
 
 stock chooseBorderFrame(const Float:dist)
 {
-	new maxb = get_pcvar_num(pMaxBorder)
-	if (maxb > WH_BORDER_MAX)
-		maxb = WH_BORDER_MAX
-	if (maxb < WH_BORDER_MIN)
-		maxb = WH_BORDER_MIN
-
-	new Float:thick = get_pcvar_float(pThickness)
-	if (!(thick >= 1.0))
-		thick = 1.0
-	if (thick > 1000.0)
-		thick = 1000.0
+	new maxb = g_iMaxBorder
+	new Float:thick = g_fThickness
 
 	new Float:want = dist * thick / 1000.0
 	new border = floatround(want)
